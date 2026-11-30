@@ -189,7 +189,7 @@ def draw_chart(store: core.Store, c: dict, key: str, compact: bool = False):
         html, height = chart_html(*args, compact=compact)   # built from our data file only, never model text
         height = max(260, height - 60)                        # starting guess; the frame then resizes to fit
         if hasattr(st, "iframe"):
-            st.iframe(html, height=height)
+            st.iframe(html, height="content")
         else:                                                 # Streamlit before st.iframe existed
             components.html(html, height=height, scrolling=True)
     else:
