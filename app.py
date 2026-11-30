@@ -14,7 +14,6 @@ import csv
 import html as _html
 import os
 import re
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -92,6 +91,18 @@ def split_followups(text: str) -> tuple[str, list[str]]:
             body = "\n".join(lines[:i] + lines[i + 1:]).rstrip()
             return body, [q for q in qs if len(q) > 3][:3]
     return text, []
+
+
+def visible_text(buf: str) -> str:
+    """The part of a still-streaming answer to show: never the 'Follow-ups:' line, even half-written."""
+    lines = buf.split("\n")
+    for i, line in enumerate(lines):
+        if FOLLOWUP_RE.match(line):
+            return "\n".join(lines[:i]).rstrip()
+    tail = lines[-1].strip().strip("*").strip().lower()
+    if tail and "follow-ups:".startswith(tail.replace("followup", "follow-up")):
+        buf = "\n".join(lines[:-1]).rstrip()
+    return buf + "**" if buf.count("**") % 2 else buf     # close bold that is still being written
 
 
 def source_line(store: core.Store, chart_id: str) -> str:
@@ -193,52 +204,51 @@ def user_bubble(text: str):
                 unsafe_allow_html=True)
 
 
-def _typed(text: str):
-    """Yield the answer a few words at a time so it appears to type out."""
-    for part in re.split(r"(\s+)", text):
-        yield part
-        if part.strip():
-            time.sleep(0.012)
+AVATAR = ":material/balance:"
 
 
-def render_message(msg: dict, n: int, store: core.Store, last: bool, stream: bool = False):
+def render_extras(msg: dict, n: int, store: core.Store, last: bool):
+    """Everything under an answer's text: charts, follow-up chips (latest answer only), feedback, Sources."""
+    for j, c in enumerate(msg.get("charts", [])):
+        try:
+            draw_chart(store, c, key=f"fig_{n}_{j}", compact=True)
+            st.html(source_html(source_line(store, c["chart_id"])))
+        except KeyError:
+            st.warning(f"Chart {c['chart_id']} is not in the data file.")
+
+    if msg.get("followups") and last:
+        st.html('<p class="next-label">Ask next</p>')
+        st.pills("Ask next", msg["followups"], key=f"fu_{n}", label_visibility="collapsed",
+                 on_change=pick_followup, args=(f"fu_{n}",))
+
+    lookups = [d for d in (describe_lookup(store, t) for t in msg.get("tool_log", [])) if d]
+    with st.container(horizontal=True, key=f"actions_{n}", vertical_alignment="center"):
+        st.feedback("thumbs", key=f"fb_{n}", on_change=log_feedback, args=(n,))
+        if lookups:
+            with st.popover("Sources", icon=":material/database:"):
+                st.caption("Numbers in this answer were read from:")
+                st.html("".join(f'<p class="src-item">{x}</p>' for x in dict.fromkeys(lookups)))
+                st.caption("Summary tables behind the dashboard charts; no individual records.")
+
+
+def render_message(msg: dict, n: int, store: core.Store, last: bool):
     if msg["role"] == "user":
         user_bubble(msg["content"])
         return
-    with st.chat_message("assistant", avatar=":material/balance:"):
-        if stream:
-            st.write_stream(_typed(msg["content"]))
-        else:
-            st.markdown(msg["content"])
-        for j, c in enumerate(msg.get("charts", [])):
-            try:
-                draw_chart(store, c, key=f"fig_{n}_{j}", compact=True)
-                st.html(source_html(source_line(store, c["chart_id"])))
-            except KeyError:
-                st.warning(f"Chart {c['chart_id']} is not in the data file.")
-
-        if msg.get("followups") and last:
-            st.html('<p class="next-label">Ask next</p>')
-            st.pills("Ask next", msg["followups"], key=f"fu_{n}", label_visibility="collapsed",
-                     on_change=pick_followup, args=(f"fu_{n}",))
-
-        lookups = [d for d in (describe_lookup(store, t) for t in msg.get("tool_log", [])) if d]
-        with st.container(horizontal=True, key=f"actions_{n}", vertical_alignment="center"):
-            st.feedback("thumbs", key=f"fb_{n}", on_change=log_feedback, args=(n,))
-            if lookups:
-                with st.popover("Sources", icon=":material/database:"):
-                    st.caption("Numbers in this answer were read from:")
-                    st.html("".join(f'<p class="src-item">{x}</p>' for x in dict.fromkeys(lookups)))
-                    st.caption("Summary tables behind the dashboard charts; no individual records.")
+    with st.chat_message("assistant", avatar=AVATAR):
+        st.markdown(msg["content"])
+        render_extras(msg, n, store, last)
 
 
-def answer(prompt: str, store: core.Store, model: str, on_step=None) -> dict:
+def answer(prompt: str, store: core.Store, model: str, on_step=None, on_text=None) -> dict:
     history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages[:-1]]
     key = get_api_key()
     if key:
         try:
-            ans = core.ask_openrouter(key, store, history, prompt, model=model, on_step=on_step)
-        except Exception as e:  # auth, rate limit, network
+            ans = core.ask_openrouter(key, store, history, prompt, model=model,
+                                      on_step=on_step, on_text=on_text)
+            failed = False
+        except Exception as e:  # auth, rate limit, network, stream error
             msg = str(e)
             hint = ("Check the API key." if " 401" in msg or " 403" in msg
                     else "Out of credits: add credits on openrouter.ai." if " 402" in msg
@@ -246,11 +256,12 @@ def answer(prompt: str, store: core.Store, model: str, on_step=None) -> dict:
             ans = core.Answer(f"Couldn't reach the model ({type(e).__name__}). {hint} "
                               "Showing the closest chart instead.",
                               core.offline_answer(store, prompt).charts, [], True)
+            failed = True
     else:
-        ans = core.offline_answer(store, prompt)
+        ans, failed = core.offline_answer(store, prompt), False
     body, followups = split_followups(ans.text)
     return {"role": "assistant", "content": body, "charts": ans.charts,
-            "tool_log": ans.tool_log, "followups": followups}
+            "tool_log": ans.tool_log, "followups": followups, "error": failed}
 
 
 # ----------------------------------------------------------------------------- pages
@@ -260,9 +271,14 @@ st.session_state.setdefault("chart_style", "Dashboard")
 st.session_state.setdefault("model", core.MODELS[0])
 
 
-def answer_with_progress(prompt: str) -> dict:
-    """Ask the model inside a status box whose label follows each data lookup."""
-    with st.status("Looking up the numbers…") as status:
+def answer_live(prompt: str, n: int) -> dict:
+    """Ask the model and show its answer as it is written: a status line that follows each data
+    lookup, then the text streaming in, then the chart, follow-ups and Sources once it's done."""
+    with st.chat_message("assistant", avatar=AVATAR):
+        status = st.status("Looking up the numbers…")
+        box = st.empty()
+        buf = []
+
         def on_step(name, args):
             if name == "get_chart_data":
                 try:
@@ -271,9 +287,22 @@ def answer_with_progress(prompt: str) -> dict:
                     pass
             elif name == "show_chart":
                 status.update(label="Preparing the chart…")
-        bot = answer(prompt, store, st.session_state.model, on_step=on_step)
-        n = sum(t["tool"] == "get_chart_data" for t in bot["tool_log"])
-        status.update(label=f"Checked {n} data table{'s' if n != 1 else ''}" if n else "Done", state="complete")
+
+        def on_text(piece):
+            if not buf:
+                status.update(label="Writing the answer…")
+            buf.append(piece)
+            box.markdown(visible_text("".join(buf)) + " ▌")
+
+        bot = answer(prompt, store, st.session_state.model, on_step=on_step, on_text=on_text)
+        k = sum(t["tool"] == "get_chart_data" for t in bot["tool_log"])
+        if bot.get("error"):
+            status.update(label="Couldn't reach the model", state="error")
+        else:
+            status.update(label=f"Checked {k} data table{'s' if k != 1 else ''}" if k else "Done",
+                          state="complete")
+        box.markdown(bot["content"])
+        render_extras(bot, n, store, last=True)
     return bot
 
 
@@ -304,11 +333,11 @@ def chat_page():
         msgs.append({"role": "user", "content": prompt})
         user_bubble(prompt)
         if get_api_key():
-            bot = answer_with_progress(prompt)
-        else:                      # offline answers are instant: no progress box needed
+            bot = answer_live(prompt, len(msgs))
+        else:                      # offline answers are instant: no progress or streaming needed
             bot = answer(prompt, store, st.session_state.model)
+            render_message(bot, len(msgs), store, last=True)
         msgs.append(bot)
-        render_message(bot, len(msgs) - 1, store, last=True, stream=True)
 
 
 def charts_page():
