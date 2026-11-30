@@ -319,8 +319,9 @@ def _text_of(content) -> str:
 
 
 def ask_openrouter(api_key: str, store: Store, history: list[dict], user_text: str,
-                   model: str = DEFAULT_MODEL, max_tokens: int = 2000, post=None) -> Answer:
-    """Same tool loop as ask_claude, through OpenRouter's OpenAI-compatible API."""
+                   model: str = DEFAULT_MODEL, max_tokens: int = 2000, post=None, on_step=None) -> Answer:
+    """Same tool loop as ask_claude, through OpenRouter's OpenAI-compatible API.
+    on_step(tool_name, args) is called before each tool runs, so a UI can show progress."""
     import json as _json
     import requests
     post = post or requests.post
@@ -352,6 +353,8 @@ def ask_openrouter(api_key: str, store: Store, history: list[dict], user_text: s
                 args = _json.loads(c["function"].get("arguments") or "{}")
             except ValueError:
                 args = {}
+            if on_step:
+                on_step(name, args)
             out = run_tool(store, name, args, charts)
             log.append({"tool": name, "input": args, "output": out[:400]})
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": out})
