@@ -9,8 +9,10 @@
 .stApp, .stApp p, .stApp li, .stApp label, .stApp h1, .stApp h2, .stApp h3,
 .stApp button, .stApp input, .stApp textarea {font-family: 'Inter', system-ui, -apple-system, sans-serif;}
 .stApp p, .stApp li {font-size: 1rem; line-height: 1.65; color: var(--ink);}
-[data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stStatusWidget"],
-#MainMenu, footer {visibility: hidden; height: 0;}
+/* Hide Streamlit's own chrome, but keep stToolbar itself: it holds the button that reopens a collapsed sidebar. */
+[data-testid="stToolbarActions"], [data-testid="stAppDeployButton"], [data-testid="stMainMenu"],
+[data-testid="stDecoration"], [data-testid="stStatusWidget"], #MainMenu, footer {display: none !important;}
+[data-testid="stExpandSidebarButton"] {color: var(--navy);}
 header[data-testid="stHeader"] {background: transparent;}
 [data-testid="stMainBlockContainer"] {max-width: 800px; padding-top: 2.5rem; padding-bottom: 7rem;}
 [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * {color: var(--muted) !important;}
